@@ -18,6 +18,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <c8080/remainder.h>
+#include <c8080/heap.h>
 
 uint32_t __remainder;
 
@@ -40,9 +41,10 @@ __init_loop:
 #include <c8080/initstack.inc>
 #endif
 
+    __HEAP_INIT
+
     main(0, NULL);
 }
-
 
 // Example: void (*hl)(); hl();
 // Input: hl
@@ -74,7 +76,13 @@ __o_shl_8__l1:
 
 void __o_shr_u8() {
     asm {
-        TODO
+        inc  d
+__o_shr_u8__l1:
+        dec  d
+        ret  z
+        or   a    ; cf = 0
+        rra
+        jp   __o_shr_u8__l1
     }
 }
 
@@ -84,7 +92,14 @@ void __o_shr_u8() {
 
 void __o_shr_i8() {
     asm {
-        TODO
+        inc  d
+__o_shr_i8__l1:
+        dec  d
+        ret  z
+        rlca
+        rrca
+        rra
+        jp   __o_shr_i8__l1
     }
 }
 
@@ -110,24 +125,17 @@ __o_mul_8__l2:
     }
 }
 
-// Example: int8_t a, d; a /= d;
-// Input: a, d
-// Output: a
-
-void __o_div_i8() {
-    asm {
-        TODO
-    }
-}
-
 // Example: uint8_t a, d; a /= d;
 // Input: a, d
 // Output: a
+// Used by the functions below: l = a % d
+// Used by user: uint32_t __remainder = a % d
 
-void __o_div_u8() {  // TODO: Optimize ADD HL, HL
+void __o_div_u8() {
     (void)__remainder;
     asm {
         ld   e, a
+__o_div_u8_ed:
         ld   hl, 0
         ld   (__remainder + 2), hl
         ld   h, 8       ; l = remain, h = loop
@@ -166,13 +174,68 @@ void __o_mod_u8() {
     }
 }
 
+// Example: int8_t a, d; a /= d;
+// Input: a, d
+// Output: a
+// Warning! __remainder is used only in unsigned operations
+
+void __o_div_i8() {
+    (void)__o_div_u8;
+    asm {
+        or   a
+        jp   m, __o_div_i8_1
+
+        ld   e, a
+        ld   a, d
+        or   a
+        jp   p, __o_div_u8_ed  ; positive / positive
+
+        cpl
+        inc  a
+        ld   d, a
+
+        call __o_div_u8_ed
+        cpl
+        inc  a
+        ret  ; positive / negative
+
+__o_div_i8_1:
+        cpl
+        inc  a
+
+        ld   e, a
+        ld   a, d
+        or   a
+        jp   p, __o_div_i8_2
+
+        cpl
+        inc  a
+        ld   d, a
+
+        jp   __o_div_u8_ed  ; negative / negative
+
+__o_div_i8_2:
+        call __o_div_u8_ed
+        cpl
+        inc  a  ; negative / positive
+    }
+}
+
 // Example: int8_t a, d; a %= d;
 // Input: a, d
 // Output: a
 
 void __o_mod_i8() {
+    (void)__o_div_i8;
     asm {
-        TODO
+        push af
+        call __o_div_i8
+        pop  af
+        or   a
+        ld   a, l
+        ret  p
+        cpl
+        inc  a
     }
 }
 
@@ -231,6 +294,22 @@ void __o_sub_16() {
         ld   a, h
         sbc  d
         ld   h, a
+    }
+}
+
+// Example: int16_t hl, de; hl < de;
+// Input: hl, de
+// Output: hl
+
+void __o_cmp_i16() {
+    asm {
+        ld   a, l
+        sub  e
+        ld   a, h
+        sbc  d
+        rra
+        xor  d
+        xor  h
     }
 }
 
@@ -303,41 +382,30 @@ __o_mul_16_l1:
     }
 }
 
-// Example: uint16_t hl, de; hl /= de;
+// Not used by compiler. Used by the functions below.
 // Input: hl, de
-// Output: hl
+// Output: hl = hl / de, de = hl % de
 
-void __o_div_u16() {
-    (void)__remainder;
+void __o_div_mod_u16() {
     asm {
-        call __o_div_u16__l0
         ex   hl, de
-        ld   (__remainder), hl
-        ld   hl, 0
-        ld   (__remainder + 2), hl
-        ex   hl, de
-        ret
-
-__o_div_u16__l0:
-        ex   hl, de
-__o_div_u16__l:
         ld   a, h
         or   l
         ret  z
         ld   bc, 0
         push bc
-__o_div_u16__l1:
+__o_div_mod_u16__l1:
         ld   a, e
         sub  l
         ld   a, d
         sbc  h
-        jp   c, __o_div_u16__l2
+        jp   c, __o_div_mod_u16__l2
         push hl
         add  hl, hl
-        jp   nc, __o_div_u16__l1
-__o_div_u16__l2:
+        jp   nc, __o_div_mod_u16__l1
+__o_div_mod_u16__l2:
         ld   hl, 0
-__o_div_u16__l3:
+__o_div_mod_u16__l3:
         pop  bc
         ld   a, b
         or   c
@@ -350,23 +418,52 @@ __o_div_u16__l3:
         ld   a, d
         sbc  b
         ld   d, a
-        jp   c, __o_div_u16__l4
+        jp   c, __o_div_mod_u16__l4
         inc  hl
         pop  bc
-        jp   __o_div_u16__l3
-__o_div_u16__l4:
+        jp   __o_div_mod_u16__l3
+__o_div_mod_u16__l4:
         pop  de
-        jp   __o_div_u16__l3
+        jp   __o_div_mod_u16__l3
+    }
+}
+
+// Example: uint16_t hl, de; hl /= de;
+// Input: hl, de
+// Output: hl
+// Used by user: uint32_t __remainder = hl % de
+
+void __o_div_u16() {
+    (void)__remainder;
+    __o_div_mod_u16();
+    asm {
+        ex   hl, de
+        ld   (__remainder), hl
+        ld   hl, 0
+        ld   (__remainder + 2), hl
+        ex   hl, de
+    }
+}
+
+// Example: uint16_t hl, de; hl %= de;
+// Input: hl, de
+// Output: hl
+
+void __o_mod_u16() {
+    __o_div_mod_u16();
+    asm {
+        ex hl, de
     }
 }
 
 // Example: int16_t hl, de; hl /= de;
 // Input: hl, de
 // Output: hl
+// Warning! __remainder is used only in unsigned operations
 
 void __o_div_i16() {
     (void)__o_minus_16;
-    (void)__o_div_u16;
+    (void)__o_div_mod_u16;
     asm {
         ld   a, h
         add  a
@@ -382,32 +479,20 @@ void __o_div_i16() {
         call __o_minus_16
         ex   hl, de
 
-        jp   __o_div_u16        ; hl & de - negative
+        jp   __o_div_mod_u16        ; hl & de - negative
 
 __o_div_i16_1:
         ld   a, d
         add  a
-        jp   nc, __o_div_u16    ; hl & de - positive
+        jp   nc, __o_div_mod_u16    ; hl & de - positive
 
         ex   hl, de
         call __o_minus_16
         ex   hl, de
 
 __o_div_i16_2:
-        call __o_div_u16
+        call __o_div_mod_u16
         jp   __o_minus_16
-    }
-}
-
-// Example: uint16_t hl, de; hl %= de;
-// Input: hl, de
-// Output: hl
-
-void __o_mod_u16() {
-    (void)__o_div_u16;
-    asm {
-        call __o_div_u16__l0
-        ex hl, de
     }
 }
 
@@ -416,8 +501,15 @@ void __o_mod_u16() {
 // Output: hl
 
 void __o_mod_i16() {
+    (void)__o_div_i16;
+    (void)__o_minus_16;
     asm {
-        TODO
+        push hl
+        call __o_div_i16
+        pop  af
+        ex   hl, de
+        add  a
+        jp   c, __o_minus_16
     }
 }
 
@@ -454,7 +546,6 @@ __o_shr_u16__l1:
         rra
         ld   l, a
         jp   __o_shr_u16__l1
-1
     }
 }
 
@@ -482,7 +573,7 @@ __o_shr_i16__l1:
 
 // Example: int16_t hl; int32_t dehl = hl;
 // Input: hl
-// Output: de:hl
+// Output: dehl
 
 void __o_i16_to_i32() {
     asm {
@@ -495,8 +586,8 @@ void __o_i16_to_i32() {
 }
 
 // Example: uint32_t dehl; dehl = -dehl;
-// Input: de:hl
-// Output: de:hl
+// Input: dehl
+// Output: dehl
 
 void __o_minus_32() {
     asm {
@@ -516,8 +607,8 @@ void __o_minus_32() {
 }
 
 // Example: uint32_t dehl; dehl = ~dehl;
-// Input: de:hl
-// Output: de:hl
+// Input: dehl
+// Output: dehl
 
 void __o_neg_32() {
     asm {
@@ -537,8 +628,8 @@ void __o_neg_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl += stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_add_32() {
     asm {
@@ -564,8 +655,8 @@ void __o_add_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl -= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_sub_32() {
     asm {
@@ -590,9 +681,34 @@ void __o_sub_32() {
     }
 }
 
+// Example: int32_t dehl, stack; dehl < stack;
+// Input: dehl, dword in stack
+// Output: dehl
+
+void __o_cmp_i32() {
+    asm {
+        ld   bc, hl    ; bc = v1l
+        pop  hl        ; hl = ret, stack = v2l
+        ex   (sp), hl  ; hl = v2l, stack = ret
+        ld   a, l
+        sub  c
+        ld   a, h
+        sbc  b
+        pop  hl        ; hl = ret, stack = v2h
+        ex  (sp), hl   ; hl = v2h, stack = ret
+        ld   a, l
+        sbc  e
+        ld   a, h
+        sbc  d
+        rra
+        xor  h
+        xor  d
+    }
+}
+
 // Example: uint32_t *hl, dehl; dehl = *hl;
 // Input: hl
-// Output: de:hl
+// Output: dehl
 
 void __o_load_32() {
     asm {
@@ -608,8 +724,8 @@ void __o_load_32() {
 }
 
 // Example: uint32_t *stack, dehl; *stack = dehl;
-// Input: de:hl, word in stack
-// Output: de:hl
+// Input: dehl, word in stack
+// Output: dehl
 
 void __o_set_32() {
     asm {
@@ -628,8 +744,8 @@ void __o_set_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl &= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_and_32() {
     asm {
@@ -655,8 +771,8 @@ void __o_and_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl |= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_or_32() {
     asm {
@@ -682,8 +798,8 @@ void __o_or_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl ^= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_xor_32() {
     asm {
@@ -709,8 +825,8 @@ void __o_xor_32() {
 }
 
 // Example: uint32_t dehl, stack; dehl *= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_mul_32() {
     asm {
@@ -795,8 +911,9 @@ __o_mul_32_l1:
 }
 
 // Example: uint32_t dehl, stack; dehl /= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
+// Used by user: uint32_t __remainder = dehl % stack
 
 void __o_div_u32() {
     (void)__remainder;
@@ -808,9 +925,7 @@ void __o_div_u32() {
         pop  hl
         ex   (sp), hl
         ld   (__remainder+2), hl
-        ld   hl, __o_div_u32__ret
-__o_div_u32__com:
-        ld   (__o_div_u32__ra), hl
+__o_div_u32_int:
         ld   hl, bc
         ld   a, h                      ; if (b == 0) return;
         or   l
@@ -843,7 +958,6 @@ __o_div_u32__l4:                       ; while(--c != 0) (
 __o_div_u32__lc=$+1
         ld   a, 0
         dec  a
-__o_div_u32__ra=$+1
         jp   z, __o_div_u32__ret
         ld   (__o_div_u32__lc), a
 
@@ -898,21 +1012,12 @@ __o_div_u32__l5:
     }
 }
 
-// Example: int32_t dehl, stack; dehl /= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
-
-void __o_div_i32() {
-    asm {
-        TODO
-    }
-}
-
 // Example: uint32_t dehl, stack; dehl %= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_mod_u32() {
+    (void)__remainder;
     (void)__o_div_u32;
     asm {
         ld   bc, hl                ; bc = v1l
@@ -922,29 +1027,107 @@ void __o_mod_u32() {
         pop  hl                    ; hl = ret, stack = v2h
         ex   (sp), hl              ; hl = v2l, stack = ret
         ld   (__remainder+2), hl
-        ld   hl, __o_mod_u32__ret
-        jp   __o_div_u32__com
-
-__o_mod_u32__ret:
+        call __o_div_u32_int
         ld   hl, (__remainder+2)
         ex   hl, de
         ld   hl, (__remainder+0)
     }
 }
 
+// Example: int32_t dehl, stack; dehl /= stack;
+// Input: dehl, dword in stack
+// Output: dehl
+// Warning! __remainder is used only in unsigned operations
+
+void __o_div_i32() {
+    (void)__remainder;
+    (void)__o_minus_32;
+    (void)__o_div_u32;
+    asm {
+        ld   bc, hl
+        pop  hl
+        ex   (sp), hl
+        ld   (__remainder+0), hl
+        pop  hl
+        ex   (sp), hl
+        ld   (__remainder+2), hl
+
+__o_div_i32_int:
+        ld   a, d
+        add  a
+        jp   nc, __o_div_i32_1
+
+        ld   hl, bc
+        call __o_minus_32
+        ld   bc, hl
+
+        ld   a, (__remainder + 3)
+        add  a
+        jp   nc, __o_div_i32_2  ; negative/positive
+
+        call __o_div_i32_4
+
+        jp   __o_div_u32_int  ; negative/negative
+
+__o_div_i32_1:
+        ld   a, (__remainder + 3)
+        add  a
+        jp   nc, __o_div_u32_int  ; positive/positive
+
+        call __o_div_i32_4
+
+__o_div_i32_2:
+        call __o_div_u32_int
+        jp   __o_minus_32
+
+__o_div_i32_4:
+        push de
+        ld   hl, (__remainder+2)
+        ex   hl, de
+        ld   hl, (__remainder+0)
+        call __o_minus_32
+        ld   (__remainder+0), hl
+        ex   hl, de
+        ld   (__remainder+2), hl
+        pop  de
+    }
+}
+
 // Example: int32_t dehl, stack; dehl %= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_mod_i32() {
+    (void)__remainder;
+    (void)__o_div_i32;
+    (void)__o_minus_32;
     asm {
-        TODO
+        ld   bc, hl
+        pop  hl
+        ex   (sp), hl
+        ld   (__remainder+0), hl
+        pop  hl
+        ex   (sp), hl
+        ld   (__remainder+2), hl
+
+        push hl
+        call __o_div_i32_int
+        pop  af
+
+        ld   hl, (__remainder+2)
+        ex   hl, de
+        ld   hl, (__remainder+0)
+
+        add  a
+        ret  nc
+
+        call __o_minus_32
     }
 }
 
 // Example: uint32_t dehl, stack; dehl <<= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_shl_32() {
     asm {
@@ -972,8 +1155,8 @@ __o_shl_32_2:
 }
 
 // Example: uint32_t dehl, stack; dehl >>= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_shr_u32() {
     asm {
@@ -1008,11 +1191,64 @@ __o_shr_u32_1:
 }
 
 // Example: int32_t dehl, stack; dehl >>= stack;
-// Input: de:hl, dword in stack
-// Output: de:hl
+// Input: dehl, dword in stack
+// Output: dehl
 
 void __o_shr_i32() {
     asm {
-        TODO
+        ld   a, l
+        pop  hl          ; hl = ret, stack = v2l
+        ex   (sp), hl    ; hl = v2l, stack = ret
+        ld   bc, hl
+        pop  hl          ; hl = ret, stack = v2l
+        ex   (sp), hl    ; hl = v2h, stack = ret
+        ex   hl, de
+        ld   hl, bc
+        and  31
+        ld   c, a
+__o_shr_i32_1:
+        ret  z
+        ld   a, d
+        rlca
+        rrca
+        rra
+        ld   d, a
+        ld   a, e
+        rra
+        ld   e, a
+        ld   a, h
+        rra
+        ld   h, a
+        ld   a, l
+        rra
+        ld   l, a
+        dec  c
+        jp   __o_shr_i32_1
+    }
+}
+
+void *__global memcpy(void *, const void *, size_t) {
+    asm {
+__a_3_memcpy=0
+        ex   hl, de             ; de = size
+__a_2_memcpy=$+1
+        ld   bc, 0              ; bc = source
+__a_1_memcpy=$+1
+        ld   hl, 0              ; hl = destination
+        inc  d                  ; enter loop
+        xor  a
+        or   e
+        jp   z, memcpy_2
+memcpy_1:
+        ld   a, (bc)
+        ld   (hl), a
+        inc  hl
+        inc  bc
+        dec  e                  ; end loop
+        jp   nz, memcpy_1
+memcpy_2:
+        dec  d
+        jp   nz, memcpy_1
+        ld   hl, (__a_1_memcpy) ; return destination
     }
 }

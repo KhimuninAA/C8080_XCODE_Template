@@ -18,14 +18,14 @@
 #include <c8080/console.h>
 #include <stdio.h>
 
-uint16_t ReadAndDecodeConsoleKeys(void) {
-    uint8_t c = getchar();
+int ReadAndDecodeConsoleKeys(void) {
+    char c = getchar();
     if (c != 0x1B)
         return c;
     c = getchar();
     if (c != '[') {
         if (c == 0x1B)
-          return c;
+            return c;
         return 0x100 | c;
     }
     c = getchar();
